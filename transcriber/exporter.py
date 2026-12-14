@@ -1,6 +1,8 @@
 import copy
 import json
 
+from .storage import speaker_labels
+
 
 def timestamp(seconds):
     milliseconds = round(float(seconds) * 1000)
@@ -21,12 +23,18 @@ def export(document, kind):
     if kind == "json":
         return json.dumps(d, ensure_ascii=False, indent=2), "application/json"
     status = "REVIEWED" if d["review_status"] == "reviewed" else "DRAFT (not reviewed)"
-    rows = [d["title"], f"{status} | Revision {d['revision']}",
-            f"A: {d['roles'].get('A', 'Unassigned')} | B: {d['roles'].get('B', 'Unassigned')}", ""]
+    labels = speaker_labels(d["expected_speakers"])
+    rows = [d["title"], f"{status} | Revision {d['revision']}", "Speakers:"]
+    rows.extend(f"{label}: {d['roles'].get(label, 'Unassigned')}" for label in labels)
+    rows.append("")
     if kind == "md":
         rows[0] = "# " + rows[0].replace("\n", " ")
+        rows[3:3 + len(labels)] = ["- " + row for row in rows[3:3 + len(labels)]]
     for segment in d["segments"]:
         flags = "".join(f" [{label}]" for key, label in (("unclear", "unclear"), ("overlap", "overlap")) if segment.get(key))
-        rows.append(f"[{timestamp(segment['start'])}–{timestamp(segment['end'])}] {segment['speaker']}{flags}: {segment['text']}")
+        label = segment["speaker"]
+        name = d["roles"].get(label, "Unassigned")
+        identity = f"{label} ({name})" if name and name != "Unassigned" else label
+        rows.append(f"[{timestamp(segment['start'])}–{timestamp(segment['end'])}] {identity}{flags}: {segment['text']}")
         rows.append("")
     return "\n".join(rows), "text/markdown" if kind == "md" else "text/plain"

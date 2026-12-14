@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 import os
+import re
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,7 +20,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from transcriber.audio import EXTENSIONS, MAX_BYTES, prepare
 from transcriber.exporter import export
 from transcriber.jobs import Jobs
-from transcriber.storage import Conflict, Store, atomic_json, import_document
+from transcriber.storage import (SPEAKER_LABELS, Conflict, Store, atomic_json,
+                                 import_document, speaker_labels)
 
 ROOT = Path(__file__).resolve().parent
 
@@ -29,7 +31,7 @@ class Segment(BaseModel):
     id: str
     start: float = Field(ge=0)
     end: float = Field(ge=0)
-    speaker: Literal["A", "B", "Unknown"]
+    speaker: str = Field(pattern=r"^(?:[A-T]|Unknown)$")
     text: str = Field(max_length=30000)
     unclear: bool = False
     overlap: bool = False
@@ -39,12 +41,11 @@ class Draft(BaseModel):
     revision: int
     title: str = Field(max_length=160)
     notes: str = Field(max_length=10000)
-    roles: dict[Literal["A", "B"], str] = Field(max_length=2)
+    roles: dict[str, str] = Field(max_length=20)
     segments: list[Segment] = Field(max_length=10000)
 
 
 class Submission(BaseModel):
-    confirmed: bool = False
     action: Literal["new", "resume", "retry"] = "new"
 
 
@@ -52,10 +53,35 @@ class Revision(BaseModel):
     revision: int
 
 
+def local_env_key():
+    """Read only the local Sarvam key; never copy it into the process environment."""
+    path = ROOT / ".env"
+    if not path.is_file():
+        return None
+    found = None
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        key, separator, value = line.partition("=")
+        if not separator or key.strip().removeprefix("export ").strip() != "SARVAM_API_KEY":
+            continue
+        value = value.strip()
+        if value.startswith(('"', "'")):
+            quote = value[0]
+            match = re.fullmatch(re.escape(quote) + r"(.*?)" + re.escape(quote) + r"\s*(?:#.*)?", value)
+            if match is None:
+                raise RuntimeError("Check the SARVAM_API_KEY quoting in .env.")
+            found = match.group(1)
+        else:
+            found = re.sub(r"\s+#.*$", "", value).strip()
+    return found
+
+
 def api_key():
-    # An explicitly blank environment value disables the file-based key too.
+    # An explicitly blank process value takes precedence and disables file-based keys.
     if "SARVAM_API_KEY" in os.environ:
         return os.environ["SARVAM_API_KEY"].strip()
+    file_key = local_env_key()
+    if file_key is not None:
+        return file_key
     path = ROOT / "local_config.py"
     if not path.exists():
         return ""
@@ -90,7 +116,7 @@ def create_app(data_root=None, key=None, runner=None, *, allowed_hosts=None, hos
         yield
         manager.close()
 
-    app = FastAPI(title="Interview Studio", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="PHONELYX", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.store, app.state.jobs = store, manager
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=(
         allowed_hosts if allowed_hosts is not None else ["127.0.0.1", "localhost", "testserver"]))
@@ -131,7 +157,8 @@ def create_app(data_root=None, key=None, runner=None, *, allowed_hosts=None, hos
 
     @app.get("/api/status")
     def status():
-        return {"name": "Interview Studio", "version": "1.1.0", "key_configured": bool(manager.key),
+        return {"name": "PHONELYX", "version": "1.2.0", "key_configured": bool(manager.key),
+                "submission_contract": "button_only",
                 "provider": "Sarvam Saaras v4", "output": "Roman Hinglish", "local_only": not hosted,
                 "shared_workspace": hosted, "storage": "ephemeral" if hosted else "local"}
 
@@ -140,11 +167,19 @@ def create_app(data_root=None, key=None, runner=None, *, allowed_hosts=None, hos
         return store.list()
 
     @app.post("/api/interviews")
-    async def create(title: str = Form("Untitled interview"), date: str = Form(""), notes: str = Form(""),
-                     speakers: int = Form(2, ge=1, le=20), audio: UploadFile | None = File(None),
+    async def create(title: str = Form("Untitled recording"), date: str = Form(""), notes: str = Form(""),
+                     speakers: int = Form(2, ge=1, le=20), speaker_names: str = Form("[]"),
+                     audio: UploadFile | None = File(None),
                      transcript: UploadFile | None = File(None)):
         if not audio and not transcript:
             raise ValueError("Choose a recording or import a transcript JSON.")
+        try:
+            names = json.loads(speaker_names)
+        except (ValueError, TypeError):
+            raise ValueError("Speaker names must be a list of text values.") from None
+        if (not isinstance(names, list) or len(names) > speakers or
+                any(not isinstance(name, str) or len(name.strip()) > 50 for name in names)):
+            raise ValueError("Enter up to one name per speaker, each at most 50 characters.")
         identifier = uuid.uuid4().hex
         folder = store.folder(identifier)
         folder.mkdir()
@@ -167,8 +202,18 @@ def create_app(data_root=None, key=None, runner=None, *, allowed_hosts=None, hos
                 segments, extras = import_document(raw)
                 if not metadata["available"]:
                     metadata["duration_seconds"] = max((s["end"] for s in segments), default=0)
-                if title == "Untitled interview" and extras.get("title"):
+                if title == "Untitled recording" and extras.get("title"):
                     title = str(extras["title"])
+            imported_count = extras.get("expected_speakers")
+            if isinstance(imported_count, int) and not isinstance(imported_count, bool) and 1 <= imported_count <= 20:
+                speakers = max(speakers, imported_count)
+            imported_roles = extras.get("roles", {})
+            for label in imported_roles:
+                if label in SPEAKER_LABELS:
+                    speakers = max(speakers, SPEAKER_LABELS.index(label) + 1)
+            for segment in segments:
+                if segment["speaker"] in SPEAKER_LABELS:
+                    speakers = max(speakers, SPEAKER_LABELS.index(segment["speaker"]) + 1)
             d = store.new(identifier, title, metadata, segments, str(extras.get("notes", notes)), date, speakers)
             if raw is not None:
                 atomic_json(folder / "raw.json", raw)
@@ -182,7 +227,11 @@ def create_app(data_root=None, key=None, runner=None, *, allowed_hosts=None, hos
                     d["model"] = {"provider": "imported", "model": "unverified", "mode": "unverified"}
             if extras.get("original_segments") is not None:
                 d["original_segments"] = extras["original_segments"]
-            d["roles"] = {k: str(extras.get("roles", {}).get(k, "Unassigned"))[:50] for k in ("A", "B")}
+            d["roles"] = {label: str(imported_roles.get(label, "Unassigned"))[:50]
+                          for label in speaker_labels(speakers)}
+            for label, name in zip(SPEAKER_LABELS, names):
+                if name.strip():
+                    d["roles"][label] = name.strip()
             if segments and metadata["available"]:
                 d["warnings"].append("Check that the imported transcript matches this recording.")
             store.write(d)
@@ -202,7 +251,7 @@ def create_app(data_root=None, key=None, runner=None, *, allowed_hosts=None, hos
     @app.put("/api/interviews/{identifier}")
     def save(identifier: str, draft: Draft):
         if any(len(v) > 50 for v in draft.roles.values()):
-            raise ValueError("Speaker role labels must be at most 50 characters.")
+            raise ValueError("Speaker names must be at most 50 characters.")
         return store.save_edits(identifier, draft.model_dump())
 
     @app.post("/api/interviews/{identifier}/review")

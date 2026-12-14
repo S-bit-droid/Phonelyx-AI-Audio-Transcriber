@@ -10,7 +10,14 @@ from pathlib import Path
 
 MODEL = {"provider": "sarvam", "model": "saaras:v4", "mode": "translit",
          "language": "hi-IN", "diarization": True, "decision": "DEC-021"}
-LABELS = {"A", "B", "Unknown"}
+SPEAKER_LABELS = tuple(chr(code) for code in range(ord("A"), ord("T") + 1))
+LABELS = set(SPEAKER_LABELS) | {"Unknown"}
+
+
+def speaker_labels(count):
+    if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= len(SPEAKER_LABELS):
+        raise ValueError("Choose between 1 and 20 speakers.")
+    return SPEAKER_LABELS[:count]
 
 
 def now():
@@ -50,7 +57,8 @@ def normalise_segments(items):
         if speaker is not None:
             speaker = str(speaker)
             if speaker not in mapping:
-                mapping[speaker] = ["A", "B"][len(mapping)] if len(mapping) < 2 else "Unknown"
+                mapping[speaker] = (SPEAKER_LABELS[len(mapping)]
+                                    if len(mapping) < len(SPEAKER_LABELS) else "Unknown")
         text = str(item.get("text", item.get("transcript", "")))
         if len(text) > 30000:
             raise ValueError("A transcript row is too long.")
@@ -81,8 +89,9 @@ def import_document(raw):
         if originals is not None:
             # Validate without replacing the archived values or their speaker labels.
             normalise_segments(originals)
-        return segments, {"title": raw.get("title", "Imported interview"),
+        return segments, {"title": raw.get("title", "Imported recording"),
                           "notes": raw.get("notes", ""), "roles": raw.get("roles", {}),
+                          "expected_speakers": raw.get("expected_speakers"),
                           "original_segments": originals, "model": raw.get("model")}
     items = raw.get("segments")
     if items is None:
@@ -105,7 +114,11 @@ class Store:
 
     def load(self, identifier):
         with self.lock:
-            return json.loads((self.folder(identifier) / "interview.json").read_text(encoding="utf-8"))
+            document = json.loads((self.folder(identifier) / "interview.json").read_text(encoding="utf-8"))
+            # Earlier versions saved A/B names even when a larger speaker count was chosen.
+            for label in speaker_labels(document.get("expected_speakers", 2)):
+                document.setdefault("roles", {}).setdefault(label, "Unassigned")
+            return document
 
     def write(self, document):
         with self.lock:
@@ -126,10 +139,11 @@ class Store:
 
     def new(self, identifier, title, audio, segments=None, notes="", date="", speakers=2):
         segments = segments or []
-        d = {"schema_version": 1, "id": identifier, "title": title.strip()[:160] or "Untitled interview",
+        labels = speaker_labels(speakers)
+        d = {"schema_version": 1, "id": identifier, "title": title.strip()[:160] or "Untitled recording",
              "interview_date": date[:40], "notes": notes[:10000], "created_at": now(), "updated_at": now(),
              "revision": 1, "review_status": "machine" if segments else "draft", "reviewed_revision": None,
-             "roles": {"A": "Unassigned", "B": "Unassigned"}, "audio": audio,
+             "roles": {label: "Unassigned" for label in labels}, "audio": audio,
              "model": dict(MODEL), "expected_speakers": speakers, "segments": segments,
              "original_segments": copy.deepcopy(segments), "warnings": [],
              "job": {"stage": "completed" if segments else "ready", "job_id": None, "message": ""}}
@@ -151,6 +165,9 @@ class Store:
                 raise Conflict("This interview changed in another tab. Reload it before saving.")
             if d["job"]["stage"] in {"queued", "submitting", "uploading", "starting", "processing", "downloading"}:
                 raise Conflict("Wait for transcription to finish before editing this interview.")
+            labels = set(speaker_labels(d["expected_speakers"]))
+            if set(payload["roles"]) != labels:
+                raise ValueError("Speaker names must match this recording's speaker count.")
             segments = payload["segments"]
             normalise_segments(segments)
             seen = set()
@@ -160,13 +177,13 @@ class Store:
                 if not re.fullmatch(r"[0-9a-f]{32}", sid) or sid in seen:
                     raise ValueError("Segment IDs must be unique.")
                 seen.add(sid)
-                if segment["speaker"] not in LABELS:
-                    raise ValueError("Choose A, B or Unknown for each segment.")
+                if segment["speaker"] not in labels | {"Unknown"}:
+                    raise ValueError("Choose a configured speaker or Unknown for each segment.")
                 if segment["end"] > max(d["audio"].get("duration_seconds") or 0, 0) + 1:
                     raise ValueError("A segment extends beyond the recording. Correct its end time.")
                 # Provider provenance is not editable from the browser.
                 segment["provider_speaker"] = previous.get(sid, {}).get("provider_speaker")
-            editable = {"title": payload["title"].strip()[:160] or "Untitled interview",
+            editable = {"title": payload["title"].strip()[:160] or "Untitled recording",
                         "notes": payload["notes"], "roles": payload["roles"], "segments": segments}
             changed = any(d[k] != v for k, v in editable.items())
             if changed:
@@ -199,6 +216,13 @@ class Store:
             if not segments:
                 self.update_job(identifier, stage="needs_attention", message="No timed speech returned. Review the provider result before retrying.")
                 return
+            detected = max((SPEAKER_LABELS.index(segment["speaker"]) + 1
+                            for segment in segments if segment["speaker"] in SPEAKER_LABELS), default=0)
+            if detected > d["expected_speakers"]:
+                d["expected_speakers"] = detected
+                for label in speaker_labels(detected):
+                    d["roles"].setdefault(label, "Unassigned")
+                warnings = list(warnings or []) + ["More speakers were detected than expected. Check their labels."]
             d["segments"] = segments
             d["original_segments"] = copy.deepcopy(segments)
             d["revision"] += 1

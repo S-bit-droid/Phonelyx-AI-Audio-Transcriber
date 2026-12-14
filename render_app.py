@@ -51,7 +51,7 @@ def create_render_app():
                 valid = user_ok and password_ok
             if not valid:
                 return JSONResponse({"detail": "Sign in to view the team demo."}, status_code=401,
-                                    headers={"WWW-Authenticate": 'Basic realm="Interview Studio"',
+                                    headers={"WWW-Authenticate": 'Basic realm="PHONELYX"',
                                              "Cache-Control": "no-store"})
         response = await call_next(request)
         # All team members share the same workspace. Do not cache protected files.

@@ -1,7 +1,7 @@
 # For a standalone repository containing this folder's contents at its root.
 services:
   - type: web
-    name: ai-audio-transcriber
+    name: phonelyx-ai-audio-transcriber
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt

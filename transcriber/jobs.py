@@ -18,7 +18,7 @@ class Jobs:
         self.stop = threading.Event()
         self.futures = {}
 
-    def submit(self, identifier, *, confirmed=False, action="new"):
+    def submit(self, identifier, *, action="new"):
         with self.store.lock:
             d = self.store.load(identifier)
             if d["job"]["stage"] in ACTIVE:
@@ -43,8 +43,6 @@ class Jobs:
                     return self.store.update_job(identifier, origin="cached", reused_from=other["id"], message="Reused the saved machine transcript for identical audio/settings. No API request made.")
                 if same and other["job"]["stage"] in ACTIVE | {"needs_attention"}:
                     raise Conflict("This recording already has an active/unresolved job in another interview. Open that interview instead.")
-            if not confirmed:
-                raise ValueError("Confirm permission to send this audio and sufficient free Sarvam credits before proceeding.")
             if not self.key:
                 raise ValueError("Set the Sarvam API key in the app configuration, then restart the app.")
             job_id = d["job"].get("job_id") if action == "resume" else None

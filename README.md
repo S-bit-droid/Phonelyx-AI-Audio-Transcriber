@@ -1,4 +1,4 @@
-# AI Audio Transcriber
+# PHONELYX
 
 A local browser app for transcribing interview recordings into Roman Hinglish,
 reviewing speaker-labelled segments, and exporting a corrected transcript. It
@@ -8,8 +8,9 @@ import an existing transcript without making an API request.
 ## What it does
 
 - Upload MP3, WAV or M4A recordings, up to 100 MB and 35 minutes.
+- Choose 1 to 20 speakers and enter optional names when uploading a recording.
 - Transcribe with timestamps and speaker labels, then listen and correct each segment.
-- Mark unclear speech and overlap, map speakers to roles, and save reviewed versions.
+- Edit speaker names or labels, mark unclear speech and overlap, and save reviewed versions.
 - Import Studio JSON, Sarvam results, or a compatible Kaggle `results.json` file.
 - Export the current or reviewed transcript as Markdown, plain text or JSON.
 - Resume a saved provider job after an interrupted session.
@@ -42,20 +43,20 @@ python run.py
 
 ### Set up transcription
 
-Copy `local_config.example.py` to `local_config.py` and place your own Sarvam API
-key in that file. Keep `local_config.py` private. Alternatively, set the
-`SARVAM_API_KEY` environment variable before starting the app. An explicitly
-blank environment value disables the file-based key.
+Copy `.env.example` to `.env`, then set `SARVAM_API_KEY` in `.env`. Restart the
+app after changing the key. Keep `.env` private. You can instead set the process
+`SARVAM_API_KEY` environment variable or use `local_config.py`. The process
+variable takes precedence, followed by `.env` and then `local_config.py`. An
+explicitly blank value also takes precedence.
 
-`.env.example` lists the variable names for reference; the app does not load an
-`.env` file automatically. Importing, editing and exporting work without a key.
+Importing, editing and exporting work without a key.
 New transcription sends the recording to Sarvam and may consume account credits.
 Check the provider's current terms and your balance before starting a job.
 
 ## Typical workflow
 
-1. Add a recording, an existing transcript, or both.
-2. Start transcription only after confirming you have permission to send the audio to Sarvam.
+1. Add a recording, an existing transcript, or both. Set the speaker count and names.
+2. Start transcription when you are ready to send the recording to Sarvam.
 3. Play the recording and correct the segments, speaker labels and timestamps.
 4. Save a draft, mark it reviewed, then export Markdown, text or JSON.
 
