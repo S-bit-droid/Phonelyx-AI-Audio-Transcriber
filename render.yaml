@@ -1,0 +1,20 @@
+# For a standalone repository containing this folder's contents at its root.
+services:
+  - type: web
+    name: ai-audio-transcriber
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn render_app:create_render_app --factory --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.14
+      - key: INTERVIEW_DATA_DIR
+        value: /tmp/interview-studio/interviews
+      - key: DEMO_USERNAME
+        sync: false
+      - key: DEMO_PASSWORD
+        sync: false
+# SARVAM_API_KEY is optional: add it only in Render's Environment panel.
+# No paid disk, database or separate worker is provisioned.

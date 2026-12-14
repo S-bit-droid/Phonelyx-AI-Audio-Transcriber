@@ -1,0 +1,33 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local credentials and configuration
+.env
+.env.*
+!.env.example
+local_config.py
+
+# Recordings and generated transcripts
+runtime/
+uploads/
+exports/
+*.mp3
+*.m4a
+*.wav
+*.flac
+*.ogg
+*.log
+
+# Local editor and system files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# The supplied Ethnocentric font is not part of this public repository.
+static/fonts/Ethnocentric-Regular.otf
+static/fonts/Typodermic Desktop EULA 2026.pdf
